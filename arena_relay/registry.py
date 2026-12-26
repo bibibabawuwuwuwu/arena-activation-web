@@ -76,12 +76,15 @@ def code_id(proof):
     return hashlib.sha256(('arena-key:1:'+proof).encode('ascii')).hexdigest()
 
 
-def bind(repo, digest, device):
+def bind(repo, digest, device, *, first=None):
     """Return success only after a confirmed commit or a match in the remote branch."""
     if not valid_hash(digest) or not valid_hash(device):
         return 400
     for attempt in range(5):
-        revision, records = repo.read()
+        if (attempt==0 and first is not None and digest in first[1] and first[1][digest] is None):
+            revision, records = first[0],first[1].copy()
+        else:
+            revision, records = repo.read()
         if digest not in records:
             return 404
         existing = records[digest]

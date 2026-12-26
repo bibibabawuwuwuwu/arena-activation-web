@@ -41,6 +41,8 @@ class App:
                    'deploy':ssh.public_key().public_bytes(ser.Encoding.OpenSSH,ser.PublicFormat.OpenSSH).decode('ascii')}
         self.lock=threading.Lock()
         self.health_seen=False
+        self.prepared=None
+        self.prepare_after=0.0
         self.recent=None
         self.until=0.0
         self.limit=threading.Lock()
@@ -55,6 +57,27 @@ class App:
                 return False
             self.tokens-=1
             return True
+    def prepare(self):
+        """Speculatively fetch a branch revision once. No binding or signing here."""
+        if not self.lock.acquire(blocking=False):
+            return
+        now=time.monotonic()
+        if now<self.prepare_after or (self.prepared and now<self.prepared[0]):
+            self.lock.release()
+            return
+        self.prepare_after=now+45
+        def worker():
+            try:
+                revision,records=self.repo.read()
+                self.prepared=(time.monotonic()+180,revision,records)
+            except Exception:
+                self.prepared=None
+            finally:
+                self.lock.release()
+        try:
+            threading.Thread(target=worker,daemon=True).start()
+        except RuntimeError:
+            self.lock.release()
     def read(self):
         rev,records=self.repo.read()
         self.recent=frozenset(records)
@@ -75,10 +98,16 @@ class App:
         if not self.lock.acquire(timeout=22):
             return 503,'busy'
         try:
-            # Negative cache only. A receipt always requires a fresh read or successful push.
-            if self.recent is not None and time.monotonic()<self.until and digest not in self.recent:
+            # Reuse only an unbound snapshot for a fast-forward write. Never sign a cached binding.
+            now=time.monotonic()
+            cached=self.prepared
+            first=None
+            if cached and now<cached[0] and digest in cached[2] and cached[2][digest] is None:
+                first=(cached[1],cached[2])
+                self.prepared=None
+            elif self.recent is not None and now<self.until and digest not in self.recent:
                 return 404,'unknown'
-            status=registry.bind(self,digest,device)
+            status=registry.bind(self,digest,device,first=first)
         finally:
             self.lock.release()
         if status!=200:
@@ -87,7 +116,7 @@ class App:
         signature=self.signing.sign(message.encode('ascii'),ec.ECDSA(hashes.SHA256()))
         return 200,message+'.'+base64.urlsafe_b64encode(signature).decode('ascii').rstrip('=')
     def handle(self,env):
-        # The health and public-key routes never cause repository reads.
+        # Ordinary health checks never access the registry. A foreground client may opt in to one read.
         method=env['REQUEST_METHOD']
         path=env['PATH_INFO']
         if env.get('QUERY_STRING'):
@@ -96,6 +125,8 @@ class App:
             if not self.health_seen:
                 self.health_seen=True
                 print('Readiness check reached activation service',flush=True)
+            if path=='/v1/health' and method=='GET' and env.get('HTTP_X_ARENA_PREPARE')=='1':
+                self.prepare()
             return 200,{'service':'arena-activation','version':2}
         if method=='GET' and path=='/v1/public':
             return 200,self.info
@@ -138,6 +169,7 @@ def main():
     secret=os.environ.pop('ARENA_ROOT_SECRET','').encode('utf8')
     app=App(secret)
     print('Activation service initialized',flush=True)
+    app.prepare()
     serve(app,host='0.0.0.0',port=int(os.environ.get('PORT','10000')),threads=8,
           max_request_body_size=1024,max_request_header_size=16384,connection_limit=72,
           channel_timeout=45,expose_tracebacks=False,clear_untrusted_proxy_headers=True)
