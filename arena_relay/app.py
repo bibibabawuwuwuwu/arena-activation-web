@@ -40,6 +40,7 @@ class App:
         self.info={'version':2,'receipt':base64.b64encode(pub).decode('ascii'),
                    'deploy':ssh.public_key().public_bytes(ser.Encoding.OpenSSH,ser.PublicFormat.OpenSSH).decode('ascii')}
         self.lock=threading.Lock()
+        self.health_seen=False
         self.recent=None
         self.until=0.0
         self.limit=threading.Lock()
@@ -91,11 +92,13 @@ class App:
         path=env['PATH_INFO']
         if env.get('QUERY_STRING'):
             return 400,'invalid'
-        if method=='GET':
-            if path=='/v1/health':
-                return 200,{'service':'arena-activation','version':2}
-            if path=='/v1/public':
-                return 200,self.info
+        if method in ('GET','HEAD') and path in ('/','/v1/health'):
+            if not self.health_seen:
+                self.health_seen=True
+                print('Readiness check reached activation service',flush=True)
+            return 200,{'service':'arena-activation','version':2}
+        if method=='GET' and path=='/v1/public':
+            return 200,self.info
         if method!='POST' or path!='/v1/activate':
             return 404,'not_found'
         if env.get('CONTENT_TYPE','').split(';')[0].strip().lower()!='application/json':
@@ -126,7 +129,7 @@ class App:
         start_response(str(status)+' '+HTTPStatus(status).phrase,[
             ('Content-Type',kind),('Content-Length',str(len(body))),('Cache-Control','no-store'),
             ('X-Content-Type-Options','nosniff'),('Referrer-Policy','no-referrer')])
-        return [body]
+        return [] if env['REQUEST_METHOD']=='HEAD' else [body]
 
 
 def main():
@@ -134,6 +137,7 @@ def main():
     logging.basicConfig(level=logging.ERROR)
     secret=os.environ.pop('ARENA_ROOT_SECRET','').encode('utf8')
     app=App(secret)
+    print('Activation service initialized',flush=True)
     serve(app,host='0.0.0.0',port=int(os.environ.get('PORT','10000')),threads=8,
           max_request_body_size=1024,max_request_header_size=16384,connection_limit=72,
           channel_timeout=45,expose_tracebacks=False,clear_untrusted_proxy_headers=True)
