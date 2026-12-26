@@ -64,6 +64,7 @@ class Github:
         try:
             # Ordinary fast-forward only. If another writer won, no existing state can be replaced.
             self.git('push','--quiet','origin',commit+':refs/heads/'+self.branch)
+            return commit
         except rules.Busy:
             current,_=self.read()
             if current!=revision:

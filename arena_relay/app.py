@@ -62,14 +62,14 @@ class App:
         if not self.lock.acquire(blocking=False):
             return
         now=time.monotonic()
-        if now<self.prepare_after or (self.prepared and now<self.prepared[0]):
+        if now<self.prepare_after:
             self.lock.release()
             return
         self.prepare_after=now+45
         def worker():
             try:
                 revision,records=self.repo.read()
-                self.prepared=(time.monotonic()+180,revision,records)
+                self.snapshot(revision,records)
             except Exception:
                 self.prepared=None
             finally:
@@ -78,13 +78,24 @@ class App:
             threading.Thread(target=worker,daemon=True).start()
         except RuntimeError:
             self.lock.release()
+    def snapshot(self,revision,records):
+        # Only unbound entries can take the fast path. A client still needs a confirmed push.
+        now=time.monotonic()
+        self.prepared=(now+180,revision,records.copy())
+        self.prepare_after=now+45
     def read(self):
         rev,records=self.repo.read()
+        self.snapshot(rev,records)
         self.recent=frozenset(records)
         self.until=time.monotonic()+5
         return rev,records
-    def write(self,*args):
-        return self.repo.write(*args)
+    def write(self,revision,records,message):
+        # A failed or ambiguous push must never make a speculative revision usable.
+        self.prepared=None
+        confirmed=self.repo.write(revision,records,message)
+        if confirmed is not None:
+            self.snapshot(confirmed,records)
+        return confirmed
     def activate(self,data):
         if (not isinstance(data,dict) or set(data)!={'proof','device','key'}
                 or not all(registry.valid_hash(v) for v in data.values())):
