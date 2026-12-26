@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: arena-activation-web
+    runtime: docker
+    region: singapore
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    autoDeployTrigger: "off"
+    healthCheckPath: /v1/health
+    envVars:
+      - key: ARENA_ROOT_SECRET
+        generateValue: true
+      - key: REGISTRY_REPOSITORY
+        sync: false
